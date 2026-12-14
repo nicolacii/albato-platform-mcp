@@ -1,0 +1,15 @@
+node_modules/
+
+# The token lives next to the server and never goes into the repository.
+.env
+mcp/.env
+
+# Local server state: the write log.
+.state/
+
+# MCP client config: everyone has their own path to the server.
+.mcp.json
+
+# IDE.
+.idea/
+.vscode/

@@ -3,6 +3,8 @@ node_modules/
 # The token lives next to the server and never goes into the repository.
 .env
 mcp/.env
+# Left behind only if `npm run token` failed halfway; holds a token.
+.env.tmp
 
 # Local server state: the write log.
 .state/

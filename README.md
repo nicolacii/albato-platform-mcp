@@ -102,7 +102,32 @@ a full automation run are real: they create or change data in the connected apps
 #### How to get a token
 
 The token is an Albato user JWT. Tokens expire,
-so when `npm run check` says the token has expired, get a new one in one of two ways.
+so when `npm run check` says the token has expired, get a new one.
+
+**The quick way: `npm run token`.** It asks for your Albato email and password (the password isn't
+shown while you type), gets a fresh token and writes it into `mcp/.env`. The password isn't saved
+anywhere, and the token isn't printed. Then restart your MCP client so the server picks up the new
+token.
+
+```bash
+npm run token              # ALBATO_TOKEN
+npm run token -- partner   # ALBATO_TOKEN_PARTNER, for a second account (see below)
+```
+
+The token comes from the API address in `ALBATO_BASE_URL` (for a named account,
+`ALBATO_BASE_URL_<NAME>` if it's set); the command prints which address it used. A token set in the
+`"env"` block of your MCP client config wins over `mcp/.env`: if you keep it there, update it there
+instead. The command warns you if the token is also set in your current shell.
+
+To refresh without typing, for example from a scheduled job, pass `ALBATO_EMAIL` and the password
+through `ALBATO_PASSWORD` or on stdin. Where you keep the password is up to you; on macOS, for example,
+in the Keychain:
+
+```bash
+security find-generic-password -s albato -w | ALBATO_EMAIL=you@example.com npm run token
+```
+
+If you'd rather do it by hand, there are two more ways.
 
 **Option 1. Through the API, with your login and password.** The
 [`POST /user/auth`](https://api.albato.com/docs/v1/en/index.html#api-Auth-getAccessToken)
@@ -359,7 +384,7 @@ Start with `npm run check`: it tells a token problem apart from an unreachable A
 | What you see | What's wrong | What to do |
 |---|---|---|
 | `ALBATO_TOKEN is not set` | the server didn't find a token | check that the file is named exactly `mcp/.env` (not `.env.example` and not `.env.txt`) and the `ALBATO_TOKEN=` line isn't empty |
-| `looks like the token: expired or from a different environment` | the API responded with 401 or 403 | get a fresh token (see [How to get a token](#how-to-get-a-token)) and check that it's from the environment set in `ALBATO_BASE_URL` |
+| `looks like the token: expired or from a different environment` | the API responded with 401 or 403 | get a fresh token: `npm run token` (see [How to get a token](#how-to-get-a-token)) and check that it's from the environment set in `ALBATO_BASE_URL` |
 | `the API is unreachable from this machine` | network error or timeout | check `ALBATO_BASE_URL`: no typos and no `/v1` at the end |
 | `the server did not start` | missing dependencies or an old Node version | run `npm install` in the repository root, check `node --version` |
 | `no permission` in a tool response | the account has no access to the space or no permission to edit automations | check the account's role in the Albato workspace |
@@ -375,6 +400,7 @@ npm run check:http   # the same for remote mode
 npm test             # offline tests, no network or token needed
 npm start            # start the server manually (stdio); usually the client does this
 npm run measure -- [bundleId]   # roughly how many tokens responses take in typical scenarios
+npm run token [-- name]         # fresh token into mcp/.env, from your email and password
 ```
 
 ## What's inside
@@ -385,7 +411,7 @@ core/                @albato/mcp-core, the shared library: API client, tokens, w
 mcp/                 the automations MCP server
   src/               server code, tools, reference, prompts
   test/              offline tests against a fake API
-  tools/             check, check-http, measure, smoke (all read tools), probe (raw GET)
+  tools/             check, check-http, measure, smoke (all read tools), probe (raw GET), token (fresh token into .env)
   .env.example       settings template
 docs/                how the server works with spaces and automation steps
 ```

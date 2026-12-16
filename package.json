@@ -8,6 +8,7 @@
     "check": "npm run check -w mcp",
     "check:http": "npm run check:http -w mcp",
     "measure": "npm run measure -w mcp --",
+    "token": "npm run token -w mcp --",
     "start": "npm start -w mcp"
   }
 }

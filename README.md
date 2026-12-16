@@ -105,19 +105,27 @@ The token is an Albato user JWT. Tokens expire,
 so when `npm run check` says the token has expired, get a new one.
 
 **The quick way: `npm run token`.** It asks for your Albato email and password (the password isn't
-shown while you type), gets a fresh token and writes it into `mcp/.env`. The password isn't saved
-anywhere, and the token isn't printed. Then restart your MCP client so the server picks up the new
-token.
+shown while you type), gets a fresh token, checks it with one read request and writes it into
+`mcp/.env`. The password isn't saved anywhere, and the token isn't printed. A running server picks the
+new token up the first time the API rejects the old one: no need to restart your MCP client. Restart
+it if you add a new account name or put in a token of another Albato account.
 
 ```bash
-npm run token              # ALBATO_TOKEN
-npm run token -- partner   # ALBATO_TOKEN_PARTNER, for a second account (see below)
+npm run token                    # ALBATO_TOKEN
+npm run token -- partner         # ALBATO_TOKEN_PARTNER, for a second account (see below)
+npm run token -- --paste         # paste a token you already have (Google, SSO or two-factor sign-in)
+npm run token -- --stdin         # read the token from stdin, for scripts and CI
 ```
 
+If you sign in to Albato with Google, SSO or two-factor authentication, you may have no password for
+the API: copy the token from the browser (Option 2 below) and use `--paste`. A pasted token is checked
+the same way: one that is not a token, already expired, or rejected by the API is not saved.
+
 The token comes from the API address in `ALBATO_BASE_URL` (for a named account,
-`ALBATO_BASE_URL_<NAME>` if it's set); the command prints which address it used. A token set in the
-`"env"` block of your MCP client config wins over `mcp/.env`: if you keep it there, update it there
-instead. The command warns you if the token is also set in your current shell.
+`ALBATO_BASE_URL_<NAME>` if it's set); the command prints which address it used. If `mcp/.env` doesn't
+exist yet, it is created from `mcp/.env.example`. A token set in the `"env"` block of your MCP client
+config wins over `mcp/.env` and is not re-read: if you keep it there, update it there instead. The
+command warns you if the token is also set in your current shell.
 
 To refresh without typing, for example from a scheduled job, pass `ALBATO_EMAIL` and the password
 through `ALBATO_PASSWORD` or on stdin. Where you keep the password is up to you; on macOS, for example,
@@ -400,7 +408,7 @@ npm run check:http   # the same for remote mode
 npm test             # offline tests, no network or token needed
 npm start            # start the server manually (stdio); usually the client does this
 npm run measure -- [bundleId]   # roughly how many tokens responses take in typical scenarios
-npm run token [-- name]         # fresh token into mcp/.env, from your email and password
+npm run token [-- name] [--paste|--stdin]   # fresh token into mcp/.env
 ```
 
 ## What's inside

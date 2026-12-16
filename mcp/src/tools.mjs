@@ -66,7 +66,7 @@ export const explain = (res, { what = 'request', scope = null } = {}) => {
     if (res.status === 403) return fail(`no permission${where}: ${what} is not allowed for this user (${text})`);
     if (/Invalid Space ID/i.test(text)) return fail(`space not selected or unavailable${where}: pass spaceId (list: list_workspaces). API response: ${text}`);
     if (/Invalid Workspace/i.test(text)) return fail(`workspace not selected or unavailable: ${text}`);
-    if (res.status === 401) return fail(`token rejected by the API (401): expired or from another environment. ${text}`);
+    if (res.status === 401) return fail(`token rejected by the API (401): expired or from another environment.${text ? ` ${text.replace(/\.$/, '')}.` : ''} If the server runs locally with the token in mcp/.env, the user refreshes it with npm run token and the server picks it up without a restart; if the token is in the MCP client config, the user updates it there; in remote mode, the client sends a new token in its Authorization header`);
 
     // Temporary failure: the client already retried, so the model should not look for the cause in the data.
     const transient = res.status === 429 || res.status === 0 || res.status >= 500;

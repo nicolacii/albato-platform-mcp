@@ -100,3 +100,68 @@ export const fetchToken = async ({ baseUrl, email, password, fetchImpl = globalT
     const detail = errors.length ? errors.join('; ') : (res.ok ? 'no data.authToken in the response' : `HTTP ${res.status}`);
     throw new Error(`${baseUrl} did not give a token: ${detail}`);
 };
+
+/** The JWT payload, or null when the string is not a JWT. Nothing is verified: only read. */
+export const decodeJwt = (token) => {
+    const parts = String(token).split('.');
+    if (parts.length !== 3 || !parts[1]) return null;
+    try
+    {
+        const payload = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8'));
+        return payload && typeof payload === 'object' ? payload : null;
+    }
+    catch
+    {
+        return null;
+    }
+};
+
+/** When the token expires: Albato puts it in expirationDateTime (seconds); exp is the JWT standard. */
+export const jwtExpiry = (payload) => {
+    const seconds = Number(payload?.expirationDateTime ?? payload?.exp);
+    return Number.isFinite(seconds) && seconds > 0 ? new Date(seconds * 1000) : null;
+};
+
+/**
+ * One cheap read with the new token before it is saved: GET /user/profile. A token from another
+ * environment or account-less fails here with a clear message instead of later inside a tool.
+ * Returns { ok: true } | { ok: false, rejected, reason }: rejected (401/403) means the token is no
+ * good and must not be saved; any other failure only means it couldn't be checked right now.
+ */
+export const checkToken = async ({ baseUrl, token, fetchImpl = globalThis.fetch, timeoutMs = 15_000 }) => {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try
+    {
+        const res = await fetchImpl(`${baseUrl}/user/profile`, {
+            headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' },
+            signal: controller.signal,
+        });
+        if (res.ok) return { ok: true };
+        return { ok: false, rejected: res.status === 401 || res.status === 403, reason: `HTTP ${res.status}` };
+    }
+    catch (err)
+    {
+        return { ok: false, rejected: false, reason: err.name === 'AbortError' ? `timeout ${timeoutMs} ms` : err.message };
+    }
+    finally
+    {
+        clearTimeout(timer);
+    }
+};
+
+/**
+ * A token copied from a cookie, a header or a config: quotes, an `Authorization:` / `Bearer ` prefix
+ * and spaces around it are not part of the token. Quotes go first: `"Bearer eyJ…"` is common.
+ */
+export const cleanPastedToken = (text) => {
+    let token = String(text ?? '').trim();
+    for (let i = 0; i < 2; i += 1)
+    {
+        token = token.replace(/^(["'])(.*)\1$/s, '$2').trim()
+            .replace(/^Authorization:\s*/i, '')
+            .replace(/^Bearer\s+/i, '')
+            .trim();
+    }
+    return token;
+};

@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import { AlbatoClient, flattenQuery, normalizeErrors } from '../client.mjs';
 import { redact } from '../state.mjs';
 import { parseEnv, setEnvVar } from '../env.mjs';
-import { tokensFrom } from '../access.mjs';
+import { tokensFrom, tokensFromEnvFile, withFileReload } from '../access.mjs';
 
 const page = (data, pageCount = 1) => new Response(JSON.stringify({ success: true, data }),
     { status: 200, headers: { 'x-pagination-page-count': String(pageCount), 'x-pagination-total-count': '3' } });
@@ -133,4 +133,128 @@ test('setEnvVar ignoreCase: another spelling is replaced, the spelling in the fi
         'ALBATO_TOKEN_partner=new\nALBATO_BASE_URL_partner=https://ru\n');
     // Without ignoreCase the old spelling stays: names are case-sensitive in general.
     assert.equal(setEnvVar('albato_token=x\n', 'ALBATO_TOKEN', 'y'), 'albato_token=x\nALBATO_TOKEN=y\n');
+});
+
+/** Fake API: accepts only the token `good`; records which token each request went with. */
+const authApi = (seen) => async (url, init) => {
+    const token = init.headers.Authorization.replace('Bearer ', '');
+    seen.push(token);
+    return token === 'good'
+        ? new Response(JSON.stringify({ success: true, data: { ok: 1 } }), { status: 200 })
+        : new Response(JSON.stringify({ success: false, errors: ['Invalid authorization token'] }), { status: 401 });
+};
+
+test('reloadToken: after a 401 a fresh token from the file is taken and the request repeated once', async () => {
+    const seen = [];
+    let changed = 0;
+    class Watched extends AlbatoClient { tokenChanged() { changed += 1; } }
+    const client = new Watched({ baseUrl: 'https://api.test', token: 'old', fetchImpl: authApi(seen), reloadToken: () => 'good' });
+
+    const res = await client.call({ verb: 'POST', path: '/x', body: { a: 1 } });
+    assert.equal(res.ok, true);
+    assert.deepEqual(seen, ['old', 'good']);
+    assert.equal(client.token, 'good');
+    assert.equal(changed, 1);
+});
+
+test('reloadToken: the same token or none in the file means the 401 is returned as is', async () => {
+    for (const reloadToken of [() => 'old', () => null, () => { throw new Error('unreadable'); }, null])
+    {
+        const seen = [];
+        const client = new AlbatoClient({ baseUrl: 'https://api.test', token: 'old', fetchImpl: authApi(seen), reloadToken });
+        const res = await client.call({ verb: 'GET', path: '/x' });
+        assert.equal(res.status, 401);
+        assert.deepEqual(seen, ['old']);
+    }
+});
+
+test('reloadToken: a fresh token that is rejected too is not retried in a loop', async () => {
+    const seen = [];
+    const client = new AlbatoClient({ baseUrl: 'https://api.test', token: 'old', fetchImpl: authApi(seen), reloadToken: () => 'also-bad' });
+    const res = await client.call({ verb: 'GET', path: '/x' });
+    assert.equal(res.status, 401);
+    assert.deepEqual(seen, ['old', 'also-bad']);
+});
+
+test('reloadToken: parallel requests that went with the old token all repeat with the new one', async () => {
+    const seen = [];
+    let changed = 0;
+    class Watched extends AlbatoClient { tokenChanged() { changed += 1; } }
+    const client = new Watched({ baseUrl: 'https://api.test', token: 'old', fetchImpl: authApi(seen), reloadToken: () => 'good' });
+
+    const results = await Promise.all([1, 2, 3].map(() => client.call({ verb: 'GET', path: '/x' })));
+    assert.ok(results.every((r) => r.ok));
+    assert.equal(seen.filter((t) => t === 'good').length, 3);
+    assert.equal(changed, 1);
+});
+
+test('reloadToken: the context is looked up again with the new token', async () => {
+    const contexts = [];
+    class Scoped extends AlbatoClient
+    {
+        async contextFor() { contexts.push(this.token); return { SpaceId: this.token === 'good' ? 2 : 1 }; }
+    }
+    const headers = [];
+    const fetchImpl = async (url, init) => { headers.push(init.headers.SpaceId); return authApi([])(url, init); };
+    const client = new Scoped({ baseUrl: 'https://api.test', token: 'old', fetchImpl, reloadToken: () => 'good' });
+
+    await client.call({ verb: 'GET', path: '/x' });
+    assert.deepEqual(contexts, ['old', 'good']);
+    assert.deepEqual(headers, ['1', '2']);
+});
+
+test('withFileReload: only tokens that came from the file are re-read', () => {
+    const tokens = tokensFrom({ ALBATO_TOKEN: 'a', ALBATO_TOKEN_partner: 'b', ALBATO_TOKEN_CFG: 'c' });
+    let file = { ALBATO_TOKEN: 'a2', ALBATO_TOKEN_partner: 'b2', ALBATO_TOKEN_CFG: 'from-file' };
+    const out = withFileReload(tokens, { fromFile: ['ALBATO_TOKEN', 'ALBATO_TOKEN_partner', 'ALBATO_BASE_URL'], readFile: () => file });
+
+    assert.equal(out.default.reloadToken(), 'a2');
+    assert.equal(out.partner.reloadToken(), 'b2');
+    assert.equal(out.cfg.reloadToken, undefined);
+    assert.equal(tokens.default.reloadToken, undefined, 'the input is not changed');
+
+    file = {};
+    assert.equal(out.default.reloadToken(), null);
+});
+
+test('reloadToken: a file that keeps changing to bad tokens still gets one repeat, not a loop', async () => {
+    const seen = [];
+    let n = 0;
+    const client = new AlbatoClient({ baseUrl: 'https://api.test', token: 'old', fetchImpl: authApi(seen), reloadToken: () => `bad${n++}` });
+    const res = await client.call({ verb: 'GET', path: '/x' });
+    assert.equal(res.status, 401);
+    assert.deepEqual(seen, ['old', 'bad0']);
+});
+
+test('tokensFromEnvFile: the stdio startup re-reads file tokens, not the ones from the client config', async () => {
+    const { mkdtempSync, writeFileSync, rmSync } = await import('node:fs');
+    const { join } = await import('node:path');
+    const { tmpdir } = await import('node:os');
+    const dir = mkdtempSync(join(tmpdir(), 'envfile-'));
+    try
+    {
+        const path = join(dir, '.env');
+        writeFileSync(path, 'ALBATO_TOKEN=old\nALBATO_TOKEN_CFG=file-value\n');
+        const env = { ALBATO_TOKEN_CFG: 'from-config' };
+        const tokens = tokensFromEnvFile(path, env);
+
+        assert.equal(tokens.default.token, 'old');
+        assert.equal(tokens.cfg.token, 'from-config');
+        writeFileSync(path, 'ALBATO_TOKEN=new\nALBATO_TOKEN_CFG=file-new\n');
+        assert.equal(tokens.default.reloadToken(), 'new');
+        assert.equal(tokens.cfg.reloadToken, undefined);
+    }
+    finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('reloadToken: a request that waited in the queue and left with the new token is not repeated with it', async () => {
+    // More calls than MAX_IN_FLIGHT: the last ones leave the queue after the token was swapped.
+    const seen = [];
+    const slow = async (url, init) => { await new Promise((r) => { setTimeout(r, 5); }); return authApi(seen)(url, init); };
+    const client = new AlbatoClient({ baseUrl: 'https://api.test', token: 'old', fetchImpl: slow, reloadToken: () => 'bad' });
+
+    const calls = 12;
+    const results = await Promise.all(Array.from({ length: calls }, () => client.call({ verb: 'GET', path: '/x' })));
+    assert.ok(results.every((r) => r.status === 401));
+    assert.ok(seen.filter((t) => t === 'bad').length <= calls, `each call goes with the new token at most once: ${JSON.stringify(seen)}`);
 });

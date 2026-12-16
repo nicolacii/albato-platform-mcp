@@ -128,3 +128,27 @@ test('server: name albato-bundles, tools and the statuses resource via a real MC
 
     await client.close();
 });
+
+test('BundleClient.tokenChanged: workspaces and bundle spaces are looked up again', async () => {
+    const { BundleClient } = await import('../src/client.mjs');
+    const client = new BundleClient({ baseUrl: 'https://api.test', token: 't', fetchImpl: async () => new Response('{}') });
+    client.treePromise = Promise.resolve({ workspaces: [] });
+    client.bundleSpaces.set(1, { workspaceId: 1, spaceId: 1 });
+
+    client.tokenChanged();
+    assert.equal(client.treePromise, null);
+    assert.equal(client.bundleSpaces.size, 0);
+});
+
+test('server assembly: the token reloader reaches the account client', async () => {
+    const { createBundleServer } = await import('../src/app.mjs');
+    const { BundleClient } = await import('../src/client.mjs');
+    const got = [];
+    const reloadToken = () => 'fresh';
+    createBundleServer({
+        tokens: { default: { token: 't', baseUrl: 'https://api.test', reloadToken } },
+        state: { audit: () => {}, session: { add: () => {}, list: () => [] } },
+        makeClient: (account) => { got.push(account); return new BundleClient(account); },
+    });
+    assert.equal(got[0].reloadToken, reloadToken);
+});

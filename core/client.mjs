@@ -78,8 +78,15 @@ export class AlbatoClient
     constructor({
         baseUrl, token, fetchImpl = globalThis.fetch, timeoutMs = 30_000,
         retries = 3, retryBaseMs = 500, sleep = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); }),
+        reloadToken = null,
     })
     {
+        /**
+         * () => the current token from its source (mcp/.env) or null. Called on a 401: when the token
+         * there is no longer the one the request went with, it replaces this.token and the request is
+         * repeated once. A 401 means the API didn't run the request, so the repeat is safe for writes.
+         */
+        this.reloadToken = reloadToken;
         this.retries = retries;
         this.retryBaseMs = retryBaseMs;
         this.sleep = sleep;
@@ -167,17 +174,57 @@ export class AlbatoClient
      */
     async call(req)
     {
-        const context = await this.contextFor(req);
-        const full = { ...req, headers: { ...context, ...req.headers } };
+        let context = await this.contextFor(req);
+        let full = { ...req, headers: { ...context, ...req.headers } };
+        let reloaded = false;
 
         for (let attempt = 1; ; attempt += 1)
         {
-            const res = await this.slot(() => this.send(full));
+            // The token the request actually goes with: read when it leaves the queue, as send() does.
+            let sentWith = this.token;
+            const res = await this.slot(() => { sentWith = this.token; return this.send(full); });
+
+            if (res.status === 401 && !reloaded && this.adoptFreshToken(sentWith))
+            {
+                // The token may belong to another account now: the context is looked up again.
+                reloaded = true;
+                context = await this.contextFor(req);
+                full = { ...req, headers: { ...context, ...req.headers } };
+                attempt -= 1;
+                continue;
+            }
+
             const wait = this.retryDelay(res, req.verb, attempt);
             if (wait === null) return attempt > 1 ? { ...res, attempts: attempt } : res;
             await this.sleep(wait);
         }
     }
+
+    /**
+     * After a 401: is there a token newer than the one the request went with? Compared with sentWith,
+     * not this.token: requests running in parallel all get 401 with the old token, and the first one
+     * may already have swapped it in; the others must repeat too.
+     */
+    adoptFreshToken(sentWith)
+    {
+        if (!this.reloadToken) return false;
+
+        let fresh = null;
+        try { fresh = this.reloadToken(); }
+        catch { return false; }
+
+        if (!fresh || fresh === sentWith) return false;
+        if (fresh !== this.token)
+        {
+            this.token = fresh;
+            this.tokenChanged();
+        }
+        return true;
+    }
+
+    /** The token was replaced: a subclass drops what it cached for the old one. */
+    // eslint-disable-next-line class-methods-use-this
+    tokenChanged() {}
 
     /**
      * In how many ms to retry the request, or null to not retry.

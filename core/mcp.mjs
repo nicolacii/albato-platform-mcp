@@ -30,8 +30,8 @@ const ELICIT_TIMEOUT_MS = 10 * 60 * 1000;
 const currentCall = new AsyncLocalStorage();
 
 /**
- * tokens: { name: {token, baseUrl} };
- * makeClient({token, baseUrl}): the account's HTTP client;
+ * tokens: { name: {token, baseUrl, reloadToken?} } (reloadToken: see AlbatoClient);
+ * makeClient({token, baseUrl, reloadToken?}): the account's HTTP client;
  * makeToolset(name, {client, tokenName, elicit}): {definitions, handlers};
  * resources: [{uri, name, description, mimeType, read: () => text}];
  * prompts: {list: () => [...], get: (name, args) => {...}} or null.
@@ -81,8 +81,13 @@ export const createMcpServer = ({
     const toolsetFor = (name) => {
         if (!toolsets.has(name))
         {
-            const { token, baseUrl } = tokens[name];
-            toolsets.set(name, makeToolset(name, { client: makeClient({ baseUrl, token }), tokenName: name, baseUrl, elicit }));
+            const { token, baseUrl, reloadToken } = tokens[name];
+            toolsets.set(name, makeToolset(name, {
+                client: makeClient({ baseUrl, token, ...(reloadToken ? { reloadToken } : {}) }),
+                tokenName: name,
+                baseUrl,
+                elicit,
+            }));
         }
         return toolsets.get(name);
     };

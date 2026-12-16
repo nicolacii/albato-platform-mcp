@@ -16,17 +16,15 @@ import { dirname, join, resolve } from 'node:path';
 
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 
-import { loadEnvFile } from '@albato/mcp-core/env';
-import { tokensFrom } from '@albato/mcp-core/access';
+import { tokensFromEnvFile } from '@albato/mcp-core/access';
 import { createAudit, createSessionLog, stateDir } from '@albato/mcp-core/state';
 
 import { createBundleServer } from './app.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 
-loadEnvFile(resolve(here, '../.env'));
-
-const tokens = tokensFrom();
+// After `npm run token` the next 401 makes the server re-read mcp/.env: no restart needed.
+const tokens = tokensFromEnvFile(resolve(here, '../.env'));
 if (!Object.keys(tokens).length)
 {
     console.error(

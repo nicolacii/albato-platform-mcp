@@ -24,7 +24,7 @@ const bad = (msg, hint) => {
 
 // Matches the network-failure messages of core/client.mjs.
 const hintFor = (text) => (/401|403|token|Unauthorized/i.test(text)
-    ? 'looks like the token: expired or from a different environment. Update ALBATO_TOKEN in mcp/.env'
+    ? 'looks like the token: expired or from a different environment. Get a fresh one: npm run token'
     : /network error/i.test(text)
         ? `the API is unreachable from this machine. Check ALBATO_BASE_URL (now ${process.env.ALBATO_BASE_URL ?? 'default'})`
         : null);

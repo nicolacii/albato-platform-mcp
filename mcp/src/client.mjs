@@ -45,6 +45,13 @@ export class BundleClient extends AlbatoClient
         this.bundleSpaces = new Map();
     }
 
+    /** A fresh token may be of another account: its workspaces and spaces are looked up again. */
+    tokenChanged()
+    {
+        this.treePromise = null;
+        this.bundleSpaces.clear();
+    }
+
     /**
      * The tree of accessible workspaces and spaces, once per client. Workspace flags (raw logs)
      * come from here too: they arrive in GET /workspaces.

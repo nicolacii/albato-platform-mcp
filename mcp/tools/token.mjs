@@ -1,24 +1,29 @@
 #!/usr/bin/env node
 /**
- * Fresh token into mcp/.env: `npm run token` (main account) or `npm run token -- <name>`
- * (ALBATO_TOKEN_<NAME>).
+ * Fresh token into mcp/.env: `npm run token [-- <name>] [--paste | --stdin]`.
  *
- * Asks for the email and password (the password is not shown while typing), exchanges them for a
- * token at <ALBATO_BASE_URL>/user/auth and writes the token into mcp/.env. The password is not saved
- * anywhere. The token is not printed.
+ * Default: asks for the email and password (the password is not shown while typing), exchanges them
+ * for a token at <ALBATO_BASE_URL>/user/auth. The password is not saved anywhere.
+ * --paste: paste a token you already have (not shown), for accounts that sign in with Google, SSO
+ * or two-factor and have no password for /user/auth. --stdin: the token is the first line of stdin.
+ * <name> writes ALBATO_TOKEN_<NAME> instead of ALBATO_TOKEN.
+ *
+ * Before saving, the token is checked with one read request (GET /user/profile): a token the API
+ * rejects is not saved. The token is never printed. A running server switches to the new token the
+ * first time the API rejects the old one (core/access.mjs withFileReload): no restart.
  *
  * Without a terminal (cron, scripts) it takes ALBATO_EMAIL and ALBATO_PASSWORD from the environment;
- * the password can also be piped in on stdin (first line, waits 30 s at most). Where the password comes from is your choice: we don't
- * store it.
+ * the password can also be piped in on stdin (first line, waits 30 s at most). Where the password
+ * comes from is your choice: we don't store it.
  */
 
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { parseEnv, setEnvVar } from '@albato/mcp-core/env';
 
-import { fetchToken, resolveAccount, writeEnvFile } from '../src/token.mjs';
+import { checkToken, cleanPastedToken, decodeJwt, fetchToken, jwtExpiry, resolveAccount, writeEnvFile } from '../src/token.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const envPath = resolve(here, '../.env');
@@ -95,11 +100,29 @@ const readPipedLine = () => new Promise((done) => {
     process.stdin.on('end', () => { clearTimeout(timer); done(text.split(/\r?\n/)[0]); });
 });
 
+const USAGE = 'usage: npm run token [-- <name>] [--paste | --stdin]';
+// `npm run token --stdin` (without --) is taken by npm itself: the flag never reaches us, and the token
+// on stdin would go to /user/auth as a password. npm leaves a trace in npm_config_<flag>.
+for (const flag of ['stdin', 'paste'])
+    if (process.env[`npm_config_${flag}`]) fail(`npm took --${flag} for itself: run npm run token -- --${flag} (with -- before it)`);
+
+const args = process.argv.slice(2);
+const flags = new Set(args.filter((a) => a.startsWith('-')));
+const names = args.filter((a) => !a.startsWith('-'));
+for (const flag of flags) if (flag !== '--paste' && flag !== '--stdin') fail(`unknown option ${flag}. ${USAGE}`);
+if (flags.size > 1 || names.length > 1) fail(USAGE);
+const account = names[0];
+const mode = flags.has('--paste') ? 'paste' : flags.has('--stdin') ? 'stdin' : 'login';
+
+// No mcp/.env yet: start from the template, so its comments and defaults are there too.
+const examplePath = resolve(here, '../.env.example');
 let fileText = '';
 try { fileText = readFileSync(envPath, 'utf8'); }
-catch (err) { if (err.code !== 'ENOENT') fail(`cannot read mcp/.env: ${err.message}`); }
-
-const account = process.argv[2];
+catch (err)
+{
+    if (err.code !== 'ENOENT') fail(`cannot read mcp/.env: ${err.message}`);
+    if (existsSync(examplePath)) fileText = readFileSync(examplePath, 'utf8');
+}
 
 // The same precedence as the server: the environment over the file. File keys go first, so a name
 // already spelled in mcp/.env is the one that gets updated.
@@ -110,24 +133,56 @@ try { ({ tokenVar, baseUrl } = resolveAccount(env, account)); }
 catch (err) { fail(err.message); }
 
 const interactive = Boolean(process.stdin.isTTY);
-const email = process.env.ALBATO_EMAIL || (interactive ? await readLine(`Albato email (${baseUrl}): `) : '');
-if (!email) fail('no email: type it in, or set ALBATO_EMAIL when running without a terminal');
+let token;
+let expires = null;
 
-const password = process.env.ALBATO_PASSWORD
-    || (interactive ? await readLine('Password (not shown): ', { hidden: true }) : await readPipedLine());
-if (!password) fail(`no password: type it in, set ALBATO_PASSWORD, or pipe it on stdin (waited ${PIPE_TIMEOUT_MS / 1000} s at most)`);
+if (mode === 'login')
+{
+    const email = process.env.ALBATO_EMAIL || (interactive ? await readLine(`Albato email (${baseUrl}): `) : '');
+    if (!email) fail('no email: type it in, or set ALBATO_EMAIL when running without a terminal');
 
-let result;
-try { result = await fetchToken({ baseUrl, email, password }); }
-catch (err) { fail(err.message); }
+    const password = process.env.ALBATO_PASSWORD
+        || (interactive ? await readLine('Password (not shown): ', { hidden: true }) : await readPipedLine());
+    if (!password) fail(`no password: type it in, set ALBATO_PASSWORD, or pipe it on stdin (waited ${PIPE_TIMEOUT_MS / 1000} s at most)`);
 
-try { writeEnvFile(envPath, setEnvVar(fileText, tokenVar, result.token, { ignoreCase: Boolean(account) })); }
+    try { ({ token, expires } = await fetchToken({ baseUrl, email, password })); }
+    catch (err) { fail(err.message); }
+}
+else
+{
+    if (mode === 'paste' && !interactive) fail('--paste needs a terminal; without one use --stdin');
+    token = mode === 'paste'
+        ? await readLine(`Paste the token for ${baseUrl} (not shown): `, { hidden: true })
+        : await readPipedLine();
+    token = cleanPastedToken(token);
+    if (!token) fail(mode === 'paste' ? 'nothing was pasted' : `no token on stdin (waited ${PIPE_TIMEOUT_MS / 1000} s at most)`);
+
+    const payload = decodeJwt(token);
+    if (!payload) fail('this does not look like an Albato token: a token has three parts separated by dots and starts with eyJ');
+    const expiry = jwtExpiry(payload);
+    if (expiry && expiry.getTime() <= Date.now()) fail(`this token already expired (${expiry.toISOString()}): get a fresh one`);
+    expires = expiry?.toISOString() ?? null;
+}
+
+const check = await checkToken({ baseUrl, token });
+if (!check.ok && check.rejected)
+    fail(`${baseUrl} rejected the token (${check.reason}): expired, or from another environment. mcp/.env is not changed`);
+
+try { writeEnvFile(envPath, setEnvVar(fileText, tokenVar, token, { ignoreCase: Boolean(account) })); }
 catch (err) { fail(`got a token but could not write mcp/.env: ${err.message}`); }
 
-console.log(`  ok   ${tokenVar} updated in mcp/.env (token from ${baseUrl})${result.expires ? `, valid until ${result.expires}` : ''}`);
+console.log(`  ok   ${tokenVar} updated in mcp/.env (token for ${baseUrl})${expires ? `, valid until ${expires}` : ''}`);
+if (!check.ok)
+    console.log(`  note could not check the token with the API right now (${check.reason}); saved anyway. Run npm run check later`);
 
 if (process.env[tokenVar])
+{
     console.log(`  note ${tokenVar} is also set in your environment, and it wins over mcp/.env. Unset it,`
         + ' or the server will keep using the old token');
-
-console.log('       Restart your MCP client so the server picks up the new token, then run: npm run check');
+}
+else
+{
+    console.log('       A running server switches to the new token the first time the API rejects the old one,'
+        + ' no restart needed. Restart your MCP client if this is a new account name or another Albato account,'
+        + ' or if the client config sets the token in its "env" block (then update it there)');
+}

@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import { tokensFrom } from '@albato/mcp-core/access';
 import { parseEnv, setEnvVar } from '@albato/mcp-core/env';
 
-import { fetchToken, resolveAccount, writeEnvFile } from '../src/token.mjs';
+import { checkToken, cleanPastedToken, decodeJwt, fetchToken, jwtExpiry, resolveAccount, writeEnvFile } from '../src/token.mjs';
 
 const json = (status, body) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
 
@@ -105,4 +105,35 @@ test('fetchToken: not JSON and network failure are readable', async () => {
         fetchImpl: async () => new Response('<html>502</html>', { status: 502 }) }), /HTTP 502/);
     await assert.rejects(fetchToken({ baseUrl: 'https://api.test', email: 'a', password: 'p',
         fetchImpl: async () => { throw new TypeError('fetch failed'); } }), /unreachable: fetch failed/);
+});
+
+const jwt = (payload) => `eyJhbGciOiJIUzI1NiJ9.${Buffer.from(JSON.stringify(payload)).toString('base64url')}.sig`;
+
+test('decodeJwt and jwtExpiry: Albato puts the expiry in expirationDateTime, exp works too', () => {
+    assert.equal(jwtExpiry(decodeJwt(jwt({ expirationDateTime: 1800000000 }))).toISOString(), '2027-01-15T08:00:00.000Z');
+    assert.equal(jwtExpiry(decodeJwt(jwt({ exp: 1800000000 }))).getTime(), 1800000000 * 1000);
+    assert.equal(jwtExpiry(decodeJwt(jwt({ id: 1 }))), null);
+    for (const bad of ['', 'abc', 'a.b', 'a.!!!.c', 'eyJ.e30x.c', 'a..c']) assert.equal(decodeJwt(bad), null, bad);
+});
+
+test('checkToken: 401/403 reject the token, other failures only mean it could not be checked', async () => {
+    let seen;
+    const ok = await checkToken({ baseUrl: 'https://api.test', token: 'T', fetchImpl: async (url, init) => { seen = { url, init }; return json(200, { success: true }); } });
+    assert.deepEqual(ok, { ok: true });
+    assert.equal(seen.url, 'https://api.test/user/profile');
+    assert.equal(seen.init.headers.Authorization, 'Bearer T');
+
+    for (const status of [401, 403])
+        assert.deepEqual(await checkToken({ baseUrl: 'https://api.test', token: 'T', fetchImpl: async () => json(status, {}) }),
+            { ok: false, rejected: true, reason: `HTTP ${status}` });
+    assert.equal((await checkToken({ baseUrl: 'https://api.test', token: 'T', fetchImpl: async () => json(500, {}) })).rejected, false);
+    assert.equal((await checkToken({ baseUrl: 'https://api.test', token: 'T', fetchImpl: async () => { throw new TypeError('fetch failed'); } })).rejected, false);
+});
+
+test('cleanPastedToken: quotes, Bearer and Authorization prefixes, in any order', () => {
+    for (const raw of ['eyJ.a.b', ' eyJ.a.b \n', '"eyJ.a.b"', "'eyJ.a.b'", 'Bearer eyJ.a.b', '"Bearer eyJ.a.b"',
+        'Bearer "eyJ.a.b"', 'Authorization: Bearer eyJ.a.b', '"Authorization: Bearer eyJ.a.b"'])
+        assert.equal(cleanPastedToken(raw), 'eyJ.a.b', raw);
+    assert.equal(cleanPastedToken(''), '');
+    assert.equal(cleanPastedToken(undefined), '');
 });

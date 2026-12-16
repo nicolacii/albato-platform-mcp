@@ -3,7 +3,7 @@ import { test } from 'node:test';
 
 import { AlbatoClient, flattenQuery, normalizeErrors } from '../client.mjs';
 import { redact } from '../state.mjs';
-import { parseEnv } from '../env.mjs';
+import { parseEnv, setEnvVar } from '../env.mjs';
 import { tokensFrom } from '../access.mjs';
 
 const page = (data, pageCount = 1) => new Response(JSON.stringify({ success: true, data }),
@@ -92,4 +92,45 @@ test('call: 429 and 5xx on GET are retried with a pause, Retry-After is respecte
     assert.equal(gone.status, 0);
     assert.equal(gone.attempts, 3);
     assert.equal(gets, 3);
+});
+
+test('setEnvVar: replaces the value in place, keeps comments and other lines', () => {
+    const before = '# main token\nALBATO_TOKEN=old\nALBATO_BASE_URL=https://api.albato.com\n';
+    const after = setEnvVar(before, 'ALBATO_TOKEN', 'new');
+    assert.equal(after, '# main token\nALBATO_TOKEN=new\nALBATO_BASE_URL=https://api.albato.com\n');
+    assert.equal(parseEnv(after).ALBATO_TOKEN, 'new');
+});
+
+test('setEnvVar: a duplicate further down would win in parseEnv, so it is dropped', () => {
+    const after = setEnvVar('ALBATO_TOKEN=a\nX=1\nALBATO_TOKEN=b\n', 'ALBATO_TOKEN', 'new');
+    assert.equal(after, 'ALBATO_TOKEN=new\nX=1\n');
+});
+
+test('setEnvVar: PowerShell syntax and CRLF, commented lines are left alone', () => {
+    const before = '# ALBATO_TOKEN=commented\r\n$env:ALBATO_TOKEN="old"\r\n';
+    const after = setEnvVar(before, 'ALBATO_TOKEN', 'new');
+    assert.equal(after, '# ALBATO_TOKEN=commented\r\nALBATO_TOKEN=new\r\n');
+});
+
+test('setEnvVar: missing variable is appended; empty or new file works', () => {
+    assert.equal(setEnvVar('A=1\n', 'ALBATO_TOKEN_PARTNER', 't'), 'A=1\nALBATO_TOKEN_PARTNER=t\n');
+    assert.equal(setEnvVar('A=1', 'B', '2'), 'A=1\nB=2\n');
+    assert.equal(setEnvVar('', 'ALBATO_TOKEN', 't'), 'ALBATO_TOKEN=t\n');
+});
+
+test('setEnvVar: a similar name is not touched', () => {
+    assert.equal(setEnvVar('ALBATO_TOKEN_X=keep\n', 'ALBATO_TOKEN', 't'), 'ALBATO_TOKEN_X=keep\nALBATO_TOKEN=t\n');
+});
+
+test('setEnvVar: export prefix is kept', () => {
+    assert.equal(setEnvVar('export ALBATO_TOKEN=old\n', 'ALBATO_TOKEN', 'new'), 'export ALBATO_TOKEN=new\n');
+});
+
+test('setEnvVar ignoreCase: another spelling is replaced, the spelling in the file is kept', () => {
+    // The server reads ALBATO_TOKEN_partner and looks up ALBATO_BASE_URL_partner by that spelling.
+    const before = 'ALBATO_TOKEN_partner=old\nALBATO_BASE_URL_partner=https://ru\n';
+    assert.equal(setEnvVar(before, 'ALBATO_TOKEN_PARTNER', 'new', { ignoreCase: true }),
+        'ALBATO_TOKEN_partner=new\nALBATO_BASE_URL_partner=https://ru\n');
+    // Without ignoreCase the old spelling stays: names are case-sensitive in general.
+    assert.equal(setEnvVar('albato_token=x\n', 'ALBATO_TOKEN', 'y'), 'albato_token=x\nALBATO_TOKEN=y\n');
 });

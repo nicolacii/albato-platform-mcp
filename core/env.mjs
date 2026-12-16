@@ -58,3 +58,48 @@ export const loadEnvFile = (path, env = process.env) => {
 
     return applied;
 };
+
+/**
+ * Sets one variable in .env text and returns the new text. Everything else stays as it was:
+ * comments, other variables, line endings. Every line that defines the variable (in either syntax)
+ * is replaced by one line in place of the first; the rest are dropped, because parseEnv takes the
+ * last one and a leftover duplicate would quietly win. An `export ` prefix is kept.
+ * ignoreCase: match the name in any case and keep the spelling already in the file (the server reads
+ * ALBATO_TOKEN_<name> in any case and looks up ALBATO_BASE_URL_<name> by that same spelling).
+ * If the variable isn't there, the line is appended at the end.
+ */
+export const setEnvVar = (text, name, value, { ignoreCase = false } = {}) => {
+    const eol = text.includes('\r\n') ? '\r\n' : '\n';
+    const lines = text === '' ? [] : text.split(/\r?\n/);
+    const same = (other) => (ignoreCase ? other.toUpperCase() === name.toUpperCase() : other === name);
+
+    let placed = false;
+    const out = [];
+    for (const current of lines)
+    {
+        const match = !current.trim().startsWith('#') && LINE.exec(current);
+        if (match && same(match[1]))
+        {
+            if (!placed)
+            {
+                const exported = /^\s*export\s+/.test(current) ? 'export ' : '';
+                out.push(`${exported}${match[1]}=${value}`);
+            }
+            placed = true;
+            continue;
+        }
+        out.push(current);
+    }
+
+    if (!placed)
+    {
+        const line = `${name}=${value}`;
+        // Keep the file's trailing newline where it was: append before it, not after.
+        if (out.length && out[out.length - 1] === '') out.splice(out.length - 1, 0, line);
+        else out.push(line);
+    }
+
+    let result = out.join(eol);
+    if (!result.endsWith(eol)) result += eol;
+    return result;
+};
